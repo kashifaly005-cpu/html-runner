@@ -389,11 +389,9 @@ jobs:
           <style>
           #app{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;background:#fff;overscroll-behavior:none}
           #app iframe{width:100%;height:100%;border:0;display:block}
-          #close{position:fixed;right:12px;bottom:max(16px,env(safe-area-inset-bottom));width:40px;height:40px;border-radius:50%;background:rgba(11,12,13,.45);color:#fff;border:1px solid rgba(255,255,255,.4);font-size:17px;touch-action:none;opacity:.5;z-index:2}
           </style>
           <section id="app" hidden>
             <iframe id="view" title="Running app" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin allow-downloads allow-pointer-lock" allow="fullscreen; autoplay; clipboard-write"></iframe>
-            <button id="close" type="button" aria-label="Close app (drag to move)">✕</button>
           </section>
 
           <script>
@@ -503,14 +501,6 @@ jobs:
             $('code').value='';$('paste').hidden=true;$('showPaste').hidden=false;
           };
 
-          /* close button: tap closes, drag moves it */
-          (function(){
-            var b=$('close'),sx=null,sy,ox,oy,moved=false;
-            b.addEventListener('pointerdown',function(e){try{b.setPointerCapture(e.pointerId)}catch(x){}var r=b.getBoundingClientRect();sx=e.clientX;sy=e.clientY;ox=r.left;oy=r.top;moved=false});
-            b.addEventListener('pointermove',function(e){if(sx===null)return;var dx=e.clientX-sx,dy=e.clientY-sy;if(Math.abs(dx)+Math.abs(dy)>8)moved=true;if(moved){b.style.left=Math.max(4,Math.min(innerWidth-52,ox+dx))+'px';b.style.top=Math.max(4,Math.min(innerHeight-52,oy+dy))+'px';b.style.right='auto';b.style.bottom='auto'}});
-            b.addEventListener('pointerup',function(){var m=moved;sx=null;if(!m)close()});
-            b.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();close()}});
-          })();
 
           /* files sent from Android "Open with" or Share */
           window.androidOpen=function(){
