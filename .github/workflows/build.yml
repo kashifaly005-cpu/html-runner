@@ -1,0 +1,549 @@
+# HTML Runner: builds the Android app and publishes the APK under "Releases".
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the app files
+        run: |
+          cat > settings.gradle <<'EOF_HR0'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "HTML Runner"
+          include ':app'
+          EOF_HR0
+          cat > build.gradle <<'EOF_HR1'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF_HR1
+          cat > gradle.properties <<'EOF_HR2'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF_HR2
+          mkdir -p app
+          cat > app/build.gradle <<'EOF_HR3'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.htmlrunner.app'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.htmlrunner.app'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      // Signed with the debug key so the APK installs straight away.
+                      signingConfig signingConfigs.debug
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+          }
+          EOF_HR3
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_HR4'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <application
+                  android:label="HTML Runner"
+                  android:icon="@drawable/ic_launcher"
+                  android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+                  android:hardwareAccelerated="true"
+                  android:usesCleartextTraffic="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
+                      android:windowSoftInputMode="adjustResize">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+
+                      <!-- Lets "Open with" in the Files app send .html files here -->
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="content" />
+                          <data android:scheme="file" />
+                          <data android:mimeType="text/html" />
+                          <data android:mimeType="application/xhtml+xml" />
+                      </intent-filter>
+
+                      <!-- Lets the Share sheet send .html files here -->
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="text/html" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_HR4
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF_HR5'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#E8251A"
+                  android:pathData="M24,0h60a24,24 0,0 1,24 24v60a24,24 0,0 1,-24 24h-60a24,24 0,0 1,-24 -24v-60a24,24 0,0 1,24 -24z"/>
+              <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="5"
+                  android:pathData="M42,22h24a8,8 0,0 1,8 8v48a8,8 0,0 1,-8 8h-24a8,8 0,0 1,-8 -8v-48a8,8 0,0 1,8 -8z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M41,30h26v40h-26z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M49,76h10v4h-10z"/>
+          </vector>
+          EOF_HR5
+          mkdir -p app/src/main/java/com/htmlrunner/app
+          cat > app/src/main/java/com/htmlrunner/app/MainActivity.java <<'EOF_HR6'
+          package com.htmlrunner.app;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.OpenableColumns;
+          import android.view.View;
+          import android.view.Window;
+          import android.view.WindowInsets;
+          import android.view.WindowInsetsController;
+          import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          import org.json.JSONObject;
+
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.nio.charset.StandardCharsets;
+
+          public class MainActivity extends Activity {
+
+              private static final int PICK_FILE = 1;
+
+              private WebView web;
+              private ValueCallback<Uri[]> pickCallback;
+              private String pendingFile; // JSON {name, html} from "Open with", read once by the page
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  Window w = getWindow();
+                  w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      WindowManager.LayoutParams lp = w.getAttributes();
+                      lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                      w.setAttributes(lp);
+                  }
+
+                  web = new WebView(this);
+                  web.setBackgroundColor(0xFF16191C);
+                  setContentView(web);
+                  hideSystemBars();
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setDatabaseEnabled(true);
+                  s.setAllowFileAccess(true);
+                  s.setAllowContentAccess(true);
+                  s.setAllowFileAccessFromFileURLs(true);
+                  s.setAllowUniversalAccessFromFileURLs(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                  s.setLoadWithOverviewMode(true);
+                  s.setUseWideViewPort(true);
+                  s.setSupportZoom(false);
+                  s.setJavaScriptCanOpenWindowsAutomatically(true);
+
+                  web.addJavascriptInterface(new Bridge(), "Android");
+                  web.setWebViewClient(new WebViewClient());
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                          if (pickCallback != null) pickCallback.onReceiveValue(null);
+                          pickCallback = callback;
+                          Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                          i.addCategory(Intent.CATEGORY_OPENABLE);
+                          i.setType("*/*"); // any file, so .html is never greyed out
+                          try {
+                              startActivityForResult(Intent.createChooser(i, "Choose an HTML file"), PICK_FILE);
+                          } catch (Exception e) {
+                              pickCallback = null;
+                              return false;
+                          }
+                          return true;
+                      }
+                  });
+
+                  readIntent(getIntent());
+                  web.loadUrl("file:///android_asset/index.html");
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  if (readIntent(intent)) {
+                      web.evaluateJavascript("window.androidOpen && window.androidOpen()", null);
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  if (requestCode == PICK_FILE && pickCallback != null) {
+                      Uri[] result = null;
+                      if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                          result = new Uri[]{data.getData()};
+                      }
+                      pickCallback.onReceiveValue(result);
+                      pickCallback = null;
+                      hideSystemBars();
+                      return;
+                  }
+                  super.onActivityResult(requestCode, resultCode, data);
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) hideSystemBars();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web != null && web.canGoBack()) web.goBack();
+                  else super.onBackPressed();
+              }
+
+              @SuppressWarnings("deprecation")
+              private void hideSystemBars() {
+                  if (Build.VERSION.SDK_INT >= 30) {
+                      getWindow().setDecorFitsSystemWindows(false);
+                      WindowInsetsController c = getWindow().getInsetsController();
+                      if (c != null) {
+                          c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                          c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                      }
+                  } else {
+                      getWindow().getDecorView().setSystemUiVisibility(
+                              View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                      | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                      | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                      | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                      | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+                  }
+              }
+
+              /** Reads an .html file sent by "Open with" or Share. Returns true if one was found. */
+              private boolean readIntent(Intent intent) {
+                  if (intent == null) return false;
+                  Uri uri = null;
+                  if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+                      uri = intent.getData();
+                  } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
+                      uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                  }
+                  if (uri == null) return false;
+                  try (InputStream in = getContentResolver().openInputStream(uri)) {
+                      if (in == null) return false;
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buf = new byte[16384];
+                      int n;
+                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                      JSONObject o = new JSONObject();
+                      o.put("name", fileName(uri));
+                      o.put("html", new String(out.toByteArray(), StandardCharsets.UTF_8));
+                      pendingFile = o.toString();
+                      return true;
+                  } catch (Exception e) {
+                      return false;
+                  }
+              }
+
+              private String fileName(Uri uri) {
+                  String name = null;
+                  if ("content".equals(uri.getScheme())) {
+                      try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+                          if (c != null && c.moveToFirst()) {
+                              int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                              if (i >= 0) name = c.getString(i);
+                          }
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  if (name == null) name = uri.getLastPathSegment();
+                  return name == null ? "App" : name;
+              }
+
+              private class Bridge {
+                  /** The page calls this to collect a file that arrived through "Open with". */
+                  @JavascriptInterface
+                  public String takePendingFile() {
+                      String f = pendingFile;
+                      pendingFile = null;
+                      return f;
+                  }
+              }
+          }
+          EOF_HR6
+          mkdir -p app/src/main/assets
+          cat > app/src/main/assets/index.html <<'EOF_HR7'
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+          <title>HTML Runner</title>
+          <meta name="claude:search" content="A simple HTML app runner for phones: pick an .html file or paste code and it opens full screen so you use it like an installed app. A small close button returns home, and recent apps can be reopened in one tap. Similar to an HTML viewer or web app launcher.">
+          <meta name="theme-color" content="#16191c">
+          <style>
+          :root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--card:light-dark(#fff,#20252a);--ink:light-dark(#0b0c0d,#f2f4f5);--mute:light-dark(#4d565e,#a7b0b8);--line:light-dark(#b9c2ca,#343b42);--red:#e8251a}
+          :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+          *{box-sizing:border-box;min-width:0}
+          html,body{height:100%}
+          body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Roboto,sans-serif;overflow-x:clip}
+          [hidden]{display:none!important}
+          @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+          </style>
+          </head>
+          <body>
+
+          <style>
+          #home{max-width:520px;margin:0 auto;padding:32px 16px max(32px,env(safe-area-inset-bottom));padding-top:max(32px,env(safe-area-inset-top))}
+          h1{font-size:40px;line-height:1.05;margin:0 0 6px;font-weight:800;letter-spacing:-.02em}
+          .sub{margin:0 0 28px;color:var(--mute)}
+          .big{position:relative;display:flex;align-items:center;justify-content:center;width:100%;min-height:72px;border-radius:16px;font:700 19px system-ui,sans-serif;cursor:pointer;margin-bottom:12px;border:2px solid var(--ink);background:var(--card);color:var(--ink)}
+          .big.red{background:var(--red);border-color:var(--red);color:#fff;min-height:96px;font-size:21px}
+          .big input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+          .big:focus-within,.big:focus-visible,textarea:focus-visible,button:focus-visible{outline:3px solid var(--red);outline-offset:3px}
+          #paste textarea{width:100%;min-height:220px;font:14px/1.5 ui-monospace,Menlo,monospace;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+          #paste .row{display:flex;gap:10px;margin-top:10px}
+          #paste button{flex:1;min-height:52px;border-radius:12px;font:700 16px system-ui,sans-serif;border:2px solid var(--ink);background:var(--card);color:var(--ink)}
+          #paste .go{background:var(--ink);color:var(--bg)}
+          #msg{color:var(--red);font-weight:600;min-height:1.5em;margin:4px 0 12px}
+          h2{font-size:18px;margin:24px 0 8px}
+          #recent{list-style:none;margin:0;padding:0}
+          #recent li{display:flex;align-items:center;background:var(--card);border-radius:12px;margin-bottom:8px}
+          #recent .open{flex:1;text-align:left;background:none;border:0;color:var(--ink);font:600 16px system-ui,sans-serif;padding:14px;min-height:56px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+          #recent .del{background:none;border:0;color:var(--mute);width:52px;min-height:56px;font-size:18px}
+          .empty{color:var(--mute);margin:0}
+          </style>
+          <main id="home">
+            <h1>HTML Runner</h1>
+            <p class="sub">Pick an HTML file and it opens full screen, like a real app. You can also choose “Open with → HTML Runner” in your Files app.</p>
+
+            <label class="big red">Open HTML file<input type="file" id="file" aria-label="Open HTML file"></label>
+            <button class="big" id="showPaste" type="button">Paste code</button>
+
+            <div id="paste" hidden>
+              <textarea id="code" spellcheck="false" aria-label="HTML code" placeholder="Paste your HTML here"></textarea>
+              <div class="row"><button type="button" id="cancel">Cancel</button><button type="button" class="go" id="run">Run</button></div>
+            </div>
+
+            <div id="msg" role="status"></div>
+
+            <h2>Recent</h2>
+            <ul id="recent"></ul>
+            <p class="empty" id="none">Apps you open will be listed here.</p>
+          </main>
+
+          <style>
+          #app{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;background:#fff;overscroll-behavior:none}
+          #app iframe{width:100%;height:100%;border:0;display:block}
+          #close{position:fixed;right:12px;bottom:max(16px,env(safe-area-inset-bottom));width:40px;height:40px;border-radius:50%;background:rgba(11,12,13,.45);color:#fff;border:1px solid rgba(255,255,255,.4);font-size:17px;touch-action:none;opacity:.5;z-index:2}
+          </style>
+          <section id="app" hidden>
+            <iframe id="view" title="Running app" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin allow-downloads allow-pointer-lock" allow="fullscreen; autoplay; clipboard-write"></iframe>
+            <button id="close" type="button" aria-label="Close app (drag to move)">✕</button>
+          </section>
+
+          <script>
+          {
+          var $=function(i){return document.getElementById(i)};
+          var db=null,mem=[];
+
+          function msg(t){$('msg').textContent=t||''}
+
+          /* storage: IndexedDB, falls back to memory */
+          function openDB(cb){
+            try{var q=indexedDB.open('html-runner-simple',1);
+              q.onupgradeneeded=function(){q.result.createObjectStore('apps',{keyPath:'id'})};
+              q.onsuccess=function(){db=q.result;cb()};q.onerror=function(){cb()};
+            }catch(e){cb()}
+          }
+          function all(cb){
+            if(!db)return cb(mem.slice());
+            try{var r=db.transaction('apps').objectStore('apps').getAll();r.onsuccess=function(){cb(r.result||[])};r.onerror=function(){cb(mem.slice())}}catch(e){cb(mem.slice())}
+          }
+          function put(a){
+            mem=mem.filter(function(x){return x.id!==a.id});mem.push(a);
+            if(!db)return render();
+            try{var t=db.transaction('apps','readwrite');t.objectStore('apps').put(a);t.oncomplete=prune;t.onerror=render}catch(e){render()}
+          }
+          function del(id){
+            mem=mem.filter(function(x){return x.id!==id});
+            if(!db)return render();
+            try{var t=db.transaction('apps','readwrite');t.objectStore('apps').delete(id);t.oncomplete=render}catch(e){render()}
+          }
+          function prune(){all(function(list){list.sort(function(a,b){return b.opened-a.opened});list.slice(15).forEach(function(x){del(x.id)});render()})}
+
+          function render(){
+            all(function(list){
+              list.sort(function(a,b){return b.opened-a.opened});
+              var ul=$('recent');ul.textContent='';$('none').hidden=list.length>0;
+              list.forEach(function(a){
+                var li=document.createElement('li'),o=document.createElement('button'),d=document.createElement('button');
+                o.className='open';o.type='button';o.textContent=a.name;
+                o.onclick=function(){a.opened=Date.now();put(a);run(a.html)};
+                d.className='del';d.type='button';d.textContent='✕';d.setAttribute('aria-label','Remove '+a.name);
+                d.onclick=function(){del(a.id)};
+                li.appendChild(o);li.appendChild(d);ul.appendChild(li);
+              });
+            });
+          }
+
+          /* running */
+          function goFull(){
+            if(document.fullscreenElement||document.webkitFullscreenElement)return;
+            try{var el=document.documentElement,f=el.requestFullscreen||el.webkitRequestFullscreen;var p=f&&f.call(el,{navigationUI:'hide'});if(p&&p.catch)p.catch(function(){})}catch(e){}
+          }
+          function withViewport(html){
+            if(/<meta[^>]+name=["']?viewport/i.test(html))return html;
+            var m='<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">';
+            if(/<head[^>]*>/i.test(html))return html.replace(/<head[^>]*>/i,function(h){return h+m});
+            if(/<!doctype[^>]*>/i.test(html))return html.replace(/<!doctype[^>]*>/i,function(d){return d+m});
+            return m+html;
+          }
+          function run(html){
+            goFull();
+            $('home').hidden=true;$('app').hidden=false;
+            var v=$('view');
+            v.onload=function(){
+              /* first tap inside the app switches to true full screen if it isn't already */
+              try{var d=v.contentDocument;if(d&&d.addEventListener){d.addEventListener('pointerdown',goFull,true);d.addEventListener('touchstart',goFull,{capture:true,passive:true})}}catch(e){}
+            };
+            v.srcdoc=withViewport(html);
+            try{history.pushState({app:1},'')}catch(e){}
+          }
+          function closeApp(){
+            $('app').hidden=true;$('home').hidden=false;$('view').srcdoc='';
+            try{if(document.fullscreenElement)document.exitFullscreen().catch(function(){})}catch(e){}
+          }
+          function close(){if(history.state&&history.state.app)history.back();else closeApp()}
+          /* Android back button / gesture closes the app */
+          addEventListener('popstate',function(){if(!$('app').hidden)closeApp()});
+          function add(name,html){
+            var a={id:Date.now().toString(36),name:name,html:html,opened:Date.now()};
+            put(a);run(html);
+          }
+
+          /* open a file */
+          $('file').onchange=function(e){
+            var f=e.target.files&&e.target.files[0];
+            if(!f)return;
+            msg('');
+            var r=new FileReader();
+            r.onload=function(){
+              var t=String(r.result||'');
+              e.target.value='';
+              if(!/<\s*(html|body|div|script|style|head|!doctype|p|h1|canvas|svg|main)/i.test(t)){msg('That file doesn\'t look like HTML. Pick a .html file.');return}
+              add(f.name.replace(/\.html?$/i,'')||'App',t);
+            };
+            r.onerror=function(){msg('Couldn\'t read that file. Try picking it again.')};
+            r.readAsText(f);
+          };
+
+          /* paste */
+          $('showPaste').onclick=function(){$('paste').hidden=false;$('showPaste').hidden=true;$('code').focus()};
+          $('cancel').onclick=function(){$('paste').hidden=true;$('showPaste').hidden=false;msg('')};
+          $('run').onclick=function(){
+            var c=$('code').value.trim();
+            if(!c){msg('Paste some HTML first.');return}
+            var m=c.match(/<title>([^<]*)<\/title>/i);
+            add((m&&m[1].trim())||'Pasted app',c);
+            $('code').value='';$('paste').hidden=true;$('showPaste').hidden=false;
+          };
+
+          /* close button: tap closes, drag moves it */
+          (function(){
+            var b=$('close'),sx=null,sy,ox,oy,moved=false;
+            b.addEventListener('pointerdown',function(e){try{b.setPointerCapture(e.pointerId)}catch(x){}var r=b.getBoundingClientRect();sx=e.clientX;sy=e.clientY;ox=r.left;oy=r.top;moved=false});
+            b.addEventListener('pointermove',function(e){if(sx===null)return;var dx=e.clientX-sx,dy=e.clientY-sy;if(Math.abs(dx)+Math.abs(dy)>8)moved=true;if(moved){b.style.left=Math.max(4,Math.min(innerWidth-52,ox+dx))+'px';b.style.top=Math.max(4,Math.min(innerHeight-52,oy+dy))+'px';b.style.right='auto';b.style.bottom='auto'}});
+            b.addEventListener('pointerup',function(){var m=moved;sx=null;if(!m)close()});
+            b.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();close()}});
+          })();
+
+          /* files sent from Android "Open with" or Share */
+          window.androidOpen=function(){
+            try{var s=window.Android&&window.Android.takePendingFile();if(!s)return;var o=JSON.parse(s);
+              if(!$('app').hidden)closeApp();
+              add(String(o.name||'App').replace(/\.html?$/i,''),String(o.html||''));
+            }catch(e){msg('Couldn\'t open that file.')}
+          };
+          openDB(function(){render();window.androidOpen()});
+          }
+          </script>
+          <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('textarea').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+          </body>
+          </html>
+          EOF_HR7
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build the APK
+        run: |
+          gradle assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk HTML-Runner.apk
+
+      - name: Publish the APK under Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create latest HTML-Runner.apk --repo "$GITHUB_REPOSITORY" --title "HTML Runner" --notes "Tap HTML-Runner.apk below to download and install."
